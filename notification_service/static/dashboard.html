@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard - Pret Immobilier</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: Arial, sans-serif;
+            background: #f5f5f5;
+            padding: 20px;
+            max-width: 900px;
+            margin: 0 auto;
+        }
+        h1 {
+            color: #2c3e50;
+            margin-bottom: 20px;
+            text-align: center;
+        }
+        h2 {
+            color: #34495e;
+            margin: 20px 0 10px;
+        }
+
+        /* Connection status bar */
+        .status-bar {
+            padding: 10px;
+            border-radius: 4px;
+            margin-bottom: 20px;
+            text-align: center;
+            font-weight: bold;
+        }
+        .connected { background: #d4edda; color: #155724; }
+        .disconnected { background: #f8d7da; color: #721c24; }
+
+        /* Sections */
+        .section {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            margin-bottom: 20px;
+        }
+
+        /* Form */
+        .form-group { margin-bottom: 15px; }
+        .form-group label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+            color: #555;
+        }
+        .form-group input {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+        button {
+            background: #3498db;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 16px;
+            width: 100%;
+        }
+        button:hover { background: #2980b9; }
+        button:disabled { background: #bdc3c7; cursor: not-allowed; }
+
+        /* Notifications */
+        .notification {
+            padding: 12px;
+            margin: 8px 0;
+            border-radius: 4px;
+            border-left: 4px solid #ccc;
+            animation: fadeIn 0.3s;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(-10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .notification.created { border-left-color: #3498db; background: #ebf5fb; }
+        .notification.credit_checked { border-left-color: #f39c12; background: #fef9e7; }
+        .notification.property_evaluated { border-left-color: #9b59b6; background: #f4ecf7; }
+        .notification.decided { border-left-color: #27ae60; background: #eafaf1; }
+        .notification.error { border-left-color: #e74c3c; background: #fadbd8; }
+
+        .notification .time { color: #999; font-size: 12px; }
+        .notification .msg { margin-top: 5px; }
+        .empty { color: #999; text-align: center; padding: 20px; }
+
+        /* Architecture diagram */
+        .diagram {
+            background: #2c3e50;
+            color: #ecf0f1;
+            padding: 20px;
+            border-radius: 8px;
+            font-family: monospace;
+            font-size: 13px;
+            white-space: pre;
+            overflow-x: auto;
+            line-height: 1.4;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>Dashboard - Demandes de Pret Immobilier</h1>
+
+    <!-- Status bar -->
+    <div id="statusBar" class="status-bar disconnected">
+        Connexion au serveur...
+    </div>
+
+    <!-- Loan creation form -->
+    <div class="section">
+        <h2>Nouvelle Demande de Pret</h2>
+        <form id="loanForm">
+            <div class="form-group">
+                <label>Nom du client</label>
+                <input type="text" id="clientName" placeholder="Ex: Jean Dupont" required>
+            </div>
+            <div class="form-group">
+                <label>Montant du pret (EUR)</label>
+                <input type="number" id="loanAmount" placeholder="Ex: 250000" required>
+            </div>
+            <div class="form-group">
+                <label>Adresse du bien</label>
+                <input type="text" id="propertyAddress" placeholder="Ex: 45 rue de Versailles, 78000" required>
+            </div>
+            <button type="submit" id="submitBtn">Soumettre la demande</button>
+        </form>
+    </div>
+
+    <!-- Real-time notifications -->
+    <div class="section">
+        <h2>Notifications en temps reel</h2>
+        <div id="notificationList">
+            <p class="empty">Aucune notification pour le moment...</p>
+        </div>
+    </div>
+
+    <!-- Architecture diagram -->
+    <div class="section">
+        <h2>Architecture du systeme</h2>
+        <div class="diagram">
+Client (Dashboard)
+    |
+    v
+loan_service ──> [RabbitMQ: loan_created] ──> credit_service
+                                                    |
+                                              (Celery Worker)
+                                                    |
+                                              [RabbitMQ: credit_checked]
+                                                    |
+                                                    v
+                                              property_service
+                                                    |
+                                              (Celery Worker)
+                                                    |
+                                              [RabbitMQ: property_evaluated]
+                                                    |
+                                                    v
+                                              decision_service
+                                                    |
+                                              [RabbitMQ: loan_updates]
+                                                    |
+                                                    v
+                                          notification_service ──> WebSocket ──> Dashboard
+        </div>
+    </div>
+
+    <script>
+        // === Configuration ===
+        var WS_URL = "ws://" + window.location.hostname + ":8005/ws/updates";
+        var API_URL = "http://" + window.location.hostname + ":8001";
+
+        var ws;
+
+        // === WebSocket connection ===
+        function connectWebSocket() {
+            ws = new WebSocket(WS_URL);
+
+            ws.onopen = function() {
+                document.getElementById('statusBar').className = 'status-bar connected';
+                document.getElementById('statusBar').textContent = 'Connecte - En attente de mises a jour...';
+            };
+
+            ws.onmessage = function(event) {
+                var data = JSON.parse(event.data);
+                addNotification(data);
+            };
+
+            ws.onclose = function() {
+                document.getElementById('statusBar').className = 'status-bar disconnected';
+                document.getElementById('statusBar').textContent = 'Deconnecte - Reconnexion dans 3s...';
+                // try to reconnect
+                setTimeout(connectWebSocket, 3000);
+            };
+
+            ws.onerror = function() {
+                console.log("WebSocket error");
+            };
+        }
+
+        // === Add notification to the page ===
+        function addNotification(data) {
+            var list = document.getElementById('notificationList');
+
+            // remove "empty" message if present
+            var empty = list.querySelector('.empty');
+            if (empty) empty.remove();
+
+            var div = document.createElement('div');
+            var status = data.decision || data.status || 'info';
+            div.className = 'notification ' + status;
+
+            var now = new Date().toLocaleTimeString('fr-FR');
+            var label = getStatusLabel(data.status);
+
+            div.innerHTML =
+                '<div class="time">' + now + ' - Pret #' + data.loan_id + '</div>' +
+                '<div class="msg"><strong>' + label + '</strong> - ' + data.message + '</div>';
+
+            // add at the top
+            list.prepend(div);
+        }
+
+        // === Status labels ===
+        function getStatusLabel(status) {
+            var labels = {
+                'created': 'Demande creee',
+                'credit_checked': 'Credit verifie',
+                'property_evaluated': 'Bien evalue',
+                'decided': 'Decision prise',
+                'error': 'Erreur'
+            };
+            return labels[status] || status;
+        }
+
+        // === Form submission ===
+        document.getElementById('loanForm').addEventListener('submit', function(e) {
+            e.preventDefault();
+
+            var btn = document.getElementById('submitBtn');
+            btn.disabled = true;
+            btn.textContent = 'Envoi en cours...';
+
+            var payload = {
+                client_name: document.getElementById('clientName').value,
+                loan_amount: parseFloat(document.getElementById('loanAmount').value),
+                property_address: document.getElementById('propertyAddress').value
+            };
+
+            fetch(API_URL + '/loan', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            })
+            .then(function(response) { return response.json(); })
+            .then(function(result) {
+                alert('Demande creee ! ID: ' + result.loan.loan_id);
+                document.getElementById('loanForm').reset();
+            })
+            .catch(function(error) {
+                alert('Erreur: impossible de contacter le service de pret.\nVerifiez que les services sont lances.');
+                console.error(error);
+            })
+            .finally(function() {
+                btn.disabled = false;
+                btn.textContent = 'Soumettre la demande';
+            });
+        });
+
+        // start WebSocket
+        connectWebSocket();
+    </script>
+</body>
+</html>
